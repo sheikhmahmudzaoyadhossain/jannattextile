@@ -130,9 +130,12 @@ export const useWeaveStore = create<WeaveStoreInternal>((set, get) => ({
     weftPPI: 52,
     twist: 'Z',
     roughness: 0.75,
-    hairiness: 0.15,
+    hairiness: 0.25,
     specular: 0.25,
     sheen: 0.20,
+    slub: 0.15,
+    tightness: 0.88,
+    lighting: 'studio',
   },
 
   loomParams: {
@@ -375,6 +378,7 @@ export const useWeaveStore = create<WeaveStoreInternal>((set, get) => ({
         hairiness: yarn.hairiness,
         specular: yarn.specular,
         thickness: yarn.thickness,
+        slub: yarn.slub ? 0.55 : 0.12,
       },
       loomParams: {
         ...state.loomParams,

@@ -8,7 +8,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { useWeaveStore } from '@/store/useWeaveStore';
 import { BUILTIN_GARMENT_MODELS } from '@/data/textileResources';
-import { renderFabricSimulation, generateNormalMap } from '@/lib/weave-engine';
+import {
+  renderFabricSimulation,
+  generateNormalMap,
+  renderSeamlessBaseTile,
+  generateSeamlessNormalTile,
+} from '@/lib/weave-engine';
 import { uploadGarmentModelToCloud, listCloudGarmentModels, CloudGarmentModel } from '@/lib/supabase';
 import {
   Camera,
@@ -386,23 +391,35 @@ export const ShirtDraping3DView: React.FC = () => {
     e.target.value = '';
   };
 
-  // Live Canvas Texture + Normal Map
+  // Live 2048x2048 Ultra-Sharp Canvas Texture + Normal Map
   const { fabricTexture, normalTexture } = useMemo(() => {
     if (typeof window === 'undefined' || !draft.length) {
       return { fabricTexture: null, normalTexture: null };
     }
 
+    const baseCols = draft[0]?.length || 16;
+    const epi = Math.max(10, yarnSettings.warpEPI);
+    const ppi = Math.max(10, yarnSettings.weftPPI);
+    const densityRatio = Math.max(0.55, Math.min(1.8, ppi / epi));
+
+    // High-res base tile (~512px) tiled into 2048x2048
+    const cellW = Math.max(12, Math.round(512 / baseCols));
+    const cellH = Math.max(12, Math.round(cellW * densityRatio));
+
+    const baseDiffuse = renderSeamlessBaseTile(draft, warpColors, weftColors, yarnSettings, cellW, cellH);
     const simCanvas = document.createElement('canvas');
-    renderFabricSimulation({
-      canvas: simCanvas,
-      draft,
-      warpColors,
-      weftColors,
-      yarnSettings,
-      repeatsX: 2,
-      repeatsY: 2,
-      pixelScale: 8,
-    });
+    simCanvas.width = 2048;
+    simCanvas.height = 2048;
+    const sCtx = simCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.imageSmoothingEnabled = true;
+      sCtx.imageSmoothingQuality = 'high';
+      const pat = sCtx.createPattern(baseDiffuse, 'repeat');
+      if (pat) {
+        sCtx.fillStyle = pat;
+        sCtx.fillRect(0, 0, 2048, 2048);
+      }
+    }
 
     const fTex = new THREE.CanvasTexture(simCanvas);
     fTex.wrapS = THREE.RepeatWrapping;
@@ -410,18 +427,32 @@ export const ShirtDraping3DView: React.FC = () => {
     fTex.anisotropy = 16;
     fTex.colorSpace = THREE.SRGBColorSpace;
     fTex.center.set(0.5, 0.5);
-    fTex.repeat.set(repeatX, repeatY);
+    fTex.repeat.set(Math.max(1, repeatX / 4), Math.max(1, repeatY / 4));
     fTex.offset.set(offsetX, offsetY);
     fTex.rotation = (rotationDeg * Math.PI) / 180;
     fTex.needsUpdate = true;
 
-    const nCanvas = generateNormalMap(draft, yarnSettings, 2, 2, 8);
+    const baseNormal = generateSeamlessNormalTile(draft, yarnSettings, cellW, cellH);
+    const nCanvas = document.createElement('canvas');
+    nCanvas.width = 2048;
+    nCanvas.height = 2048;
+    const nCtx = nCanvas.getContext('2d');
+    if (nCtx) {
+      nCtx.imageSmoothingEnabled = true;
+      nCtx.imageSmoothingQuality = 'high';
+      const nPat = nCtx.createPattern(baseNormal, 'repeat');
+      if (nPat) {
+        nCtx.fillStyle = nPat;
+        nCtx.fillRect(0, 0, 2048, 2048);
+      }
+    }
+
     const nTex = new THREE.CanvasTexture(nCanvas);
     nTex.wrapS = THREE.RepeatWrapping;
     nTex.wrapT = THREE.RepeatWrapping;
     nTex.anisotropy = 16;
     nTex.center.set(0.5, 0.5);
-    nTex.repeat.set(repeatX, repeatY);
+    nTex.repeat.set(Math.max(1, repeatX / 4), Math.max(1, repeatY / 4));
     nTex.offset.set(offsetX, offsetY);
     nTex.rotation = (rotationDeg * Math.PI) / 180;
     nTex.needsUpdate = true;

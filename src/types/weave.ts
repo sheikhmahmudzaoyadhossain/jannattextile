@@ -3,15 +3,20 @@ export type ViewTab = 'editor' | 'scanner' | 'artwork' | 'projects';
 export type PreviewMode = 'sim2d' | 'weave3d' | 'garment3d';
 export type ResourceTab = 'yarns' | 'fabrics' | 'weaves' | 'pantone' | 'models';
 
+export type FabricLighting = 'daylight' | 'studio' | 'warm';
+
 export interface YarnSettings {
   thickness: number; // 1 to 10
   warpEPI: number;   // Ends Per Inch (or cm)
   weftPPI: number;   // Picks Per Inch (or cm)
   twist: 'S' | 'Z';
   roughness: number; // 0 to 1
-  hairiness: number; // 0 to 1
+  hairiness: number; // 0 to 1 (Fiber Fuzz)
   specular: number;  // 0 to 1
   sheen: number;     // 0 to 1
+  slub: number;      // 0 to 1 (Yarn Slub / Irregularity)
+  tightness: number; // 0.6 to 1.0 (Weave Tightness)
+  lighting: FabricLighting;
 }
 
 export interface LoomParams {
