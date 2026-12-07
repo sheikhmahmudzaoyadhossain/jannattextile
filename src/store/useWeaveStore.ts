@@ -154,7 +154,7 @@ export const useWeaveStore = create<WeaveStoreInternal>((set, get) => ({
     pegPlanScaleY: 1,
   },
 
-  selectedGarmentId: 'blazer',
+  selectedGarmentId: '',
   customGarmentUrl: null,
   customGarmentName: null,
 

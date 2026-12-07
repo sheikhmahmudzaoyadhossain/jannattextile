@@ -1,20 +1,19 @@
 'use client';
 
-import React, { useRef, useState, useMemo, useEffect, useCallback } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
-import { OrbitControls, ContactShadows } from '@react-three/drei';
+import React, { useRef, useState, useMemo, useEffect, useCallback, Suspense } from 'react';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { OrbitControls, ContactShadows, Environment } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { useWeaveStore } from '@/store/useWeaveStore';
-import { BUILTIN_GARMENT_MODELS } from '@/data/textileResources';
+import { renderSeamlessBaseTile, generateSeamlessNormalTile } from '@/lib/weave-engine';
 import {
-  renderFabricSimulation,
-  generateNormalMap,
-  renderSeamlessBaseTile,
-  generateSeamlessNormalTile,
-} from '@/lib/weave-engine';
-import { uploadGarmentModelToCloud, listCloudGarmentModels, CloudGarmentModel } from '@/lib/supabase';
+  uploadGarmentModelToCloud,
+  listCloudGarmentModels,
+  deleteCloudGarmentModel,
+  CloudGarmentModel,
+} from '@/lib/supabase';
 import {
   Camera,
   RotateCw,
@@ -32,6 +31,10 @@ import {
   Square,
   Scissors,
   CloudUpload,
+  Trash2,
+  ZoomIn,
+  Maximize2,
+  Shirt,
 } from 'lucide-react';
 
 interface MeshPartInfo {
@@ -81,126 +84,44 @@ const LoadedGLBModel: React.FC<{
 };
 
 /**
- * Procedural Tailored Garment Silhouettes (Fallback when .glb is not yet uploaded to /public/models/)
- * Includes arms-down tailored mannequin posture for Blazer & Jacket, Dress Shirt, Polo, and T-Shirt.
+ * Smoothly animates camera & OrbitControls target between Full Garment and Micro Zoom modes.
  */
-const ProceduralGarment: React.FC<{
-  garmentId: string;
-  clothMaterial: THREE.MeshPhysicalMaterial;
-  buttonMaterial: THREE.MeshStandardMaterial;
-  selectedParts: Record<string, boolean>;
-  autoRotate: boolean;
-}> = ({ garmentId, clothMaterial, buttonMaterial, selectedParts, autoRotate }) => {
-  const groupRef = useRef<THREE.Group | null>(null);
+const CameraRig: React.FC<{
+  viewMode: 'full' | 'micro';
+  controlsRef: React.RefObject<OrbitControlsImpl | null>;
+}> = ({ viewMode, controlsRef }) => {
+  const { camera } = useThree();
+  const isTransitioning = useRef(false);
+  const desiredPos = useRef(new THREE.Vector3(0, 0.35, 3.6));
+  const desiredTarget = useRef(new THREE.Vector3(0, 0, 0));
+
+  useEffect(() => {
+    if (viewMode === 'micro') {
+      desiredPos.current.set(0.12, 0.32, 0.52);
+      desiredTarget.current.set(0.06, 0.25, 0.14);
+    } else {
+      desiredPos.current.set(0, 0.35, 3.6);
+      desiredTarget.current.set(0, 0, 0);
+    }
+    isTransitioning.current = true;
+  }, [viewMode]);
 
   useFrame((_, delta) => {
-    if (autoRotate && groupRef.current) {
-      groupRef.current.rotation.y += delta * 0.35;
+    if (!isTransitioning.current || !controlsRef.current) return;
+    const t = Math.min(1, delta * 5.5);
+    camera.position.lerp(desiredPos.current, t);
+    controlsRef.current.target.lerp(desiredTarget.current, t);
+    controlsRef.current.update();
+
+    if (
+      camera.position.distanceTo(desiredPos.current) < 0.01 &&
+      controlsRef.current.target.distanceTo(desiredTarget.current) < 0.01
+    ) {
+      isTransitioning.current = false;
     }
   });
 
-  const isTorso = selectedParts['proc-torso'] ?? true;
-  const isCollar = selectedParts['proc-collar'] ?? true;
-  const isSleeveL = selectedParts['proc-sleeve-left'] ?? true;
-  const isSleeveR = selectedParts['proc-sleeve-right'] ?? true;
-  const isPlacket = selectedParts['proc-placket'] ?? true;
-  const isButtons = selectedParts['proc-buttons'] ?? false;
-
-  const isTailoredArmsDown = garmentId === 'blazer' || garmentId === 'jacket';
-  const isShortSleeve = garmentId === 't_shirt' || garmentId === 'polo_shirt';
-  const hasCollar = garmentId !== 't_shirt';
-
-  const sleeveLength = isShortSleeve ? 0.68 : 1.65;
-  const sleeveAngle = isTailoredArmsDown ? 0.14 : isShortSleeve ? 0.55 : 0.35;
-  const sleeveY = isTailoredArmsDown ? 0.35 : isShortSleeve ? 0.72 : 0.38;
-  const sleeveX = isTailoredArmsDown ? 0.72 : isShortSleeve ? 0.78 : 0.78;
-
-  return (
-    <group ref={groupRef} position={[0, -0.35, 0]}>
-      {/* 1. Torso Body */}
-      <mesh
-        material={isTorso ? clothMaterial : buttonMaterial}
-        castShadow
-        receiveShadow
-        position={[0, 0.25, 0]}
-      >
-        <cylinderGeometry args={[0.62, isTailoredArmsDown ? 0.68 : 0.65, 1.75, 36, 16, false]} />
-      </mesh>
-
-      {/* Shoulders */}
-      <mesh
-        material={isTorso ? clothMaterial : buttonMaterial}
-        castShadow
-        receiveShadow
-        position={[0, 1.15, 0]}
-      >
-        <cylinderGeometry args={[0.32, 0.64, 0.28, 36]} />
-      </mesh>
-
-      {/* 2. Collar / Lapels */}
-      {hasCollar && (
-        <mesh
-          material={isCollar ? clothMaterial : buttonMaterial}
-          castShadow
-          receiveShadow
-          position={[0, 1.28, 0]}
-          rotation={[0.15, 0, 0]}
-        >
-          <torusGeometry args={[0.29, isTailoredArmsDown ? 0.08 : 0.065, 16, 32, Math.PI * 1.82]} />
-        </mesh>
-      )}
-
-      {/* 3. Left Sleeve */}
-      <mesh
-        material={isSleeveL ? clothMaterial : buttonMaterial}
-        castShadow
-        receiveShadow
-        position={[-sleeveX, sleeveY, 0]}
-        rotation={[0, 0, sleeveAngle]}
-      >
-        <cylinderGeometry args={[0.22, isShortSleeve ? 0.2 : 0.17, sleeveLength, 24]} />
-      </mesh>
-
-      {/* 4. Right Sleeve */}
-      <mesh
-        material={isSleeveR ? clothMaterial : buttonMaterial}
-        castShadow
-        receiveShadow
-        position={[sleeveX, sleeveY, 0]}
-        rotation={[0, 0, -sleeveAngle]}
-      >
-        <cylinderGeometry args={[0.22, isShortSleeve ? 0.2 : 0.17, sleeveLength, 24]} />
-      </mesh>
-
-      {/* 5. Front Placket */}
-      {garmentId !== 't_shirt' && (
-        <mesh
-          material={isPlacket ? clothMaterial : buttonMaterial}
-          castShadow
-          receiveShadow
-          position={[0, garmentId === 'polo_shirt' ? 0.72 : 0.25, 0.63]}
-        >
-          <boxGeometry args={[0.14, garmentId === 'polo_shirt' ? 0.85 : 1.65, 0.035]} />
-        </mesh>
-      )}
-
-      {/* 6. Buttons (Excluded from fabric by default) */}
-      {garmentId !== 't_shirt' &&
-        (garmentId === 'polo_shirt' ? [0.95, 0.72, 0.49] : [0.85, 0.5, 0.15, -0.2, -0.55]).map(
-          (yPos, i) => (
-            <mesh
-              key={i}
-              material={isButtons ? clothMaterial : buttonMaterial}
-              castShadow
-              position={[0, yPos, 0.66]}
-              rotation={[Math.PI / 2, 0, 0]}
-            >
-              <cylinderGeometry args={[0.028, 0.028, 0.015, 16]} />
-            </mesh>
-          )
-        )}
-    </group>
-  );
+  return null;
 };
 
 export const ShirtDraping3DView: React.FC = () => {
@@ -210,6 +131,8 @@ export const ShirtDraping3DView: React.FC = () => {
 
   const {
     draft,
+    warpEnds,
+    weftPicks,
     warpColors,
     weftColors,
     yarnSettings,
@@ -227,48 +150,54 @@ export const ShirtDraping3DView: React.FC = () => {
   const [meshParts, setMeshParts] = useState<MeshPartInfo[]>([]);
   const [selectedParts, setSelectedParts] = useState<Record<string, boolean>>({});
   const [isLoadingModel, setIsLoadingModel] = useState<boolean>(false);
+  const [isFetchingCloudList, setIsFetchingCloudList] = useState<boolean>(true);
   const [modelStatusMsg, setModelStatusMsg] = useState<string | null>(null);
   const [cloudModels, setCloudModels] = useState<CloudGarmentModel[]>([]);
   const [isUploadingCloud, setIsUploadingCloud] = useState<boolean>(false);
   const [controlsOpen, setControlsOpen] = useState<boolean>(true);
 
-  // UV Mapping Controls
-  const [repeatX, setRepeatX] = useState<number>(12);
-  const [repeatY, setRepeatY] = useState<number>(12);
+  // View Mode: Full Garment (Real Cloth) vs Micro Zoom (Inspect Weave)
+  const [garmentViewMode, setGarmentViewMode] = useState<'full' | 'micro'>('full');
+
+  // Auto Real-World Scale (Default ON) & UV Mapping Controls (10x - 250x)
+  const [autoRealWorldScale, setAutoRealWorldScale] = useState<boolean>(true);
+  const [repeatX, setRepeatX] = useState<number>(110);
+  const [repeatY, setRepeatY] = useState<number>(110);
   const [lockAspect, setLockAspect] = useState<boolean>(true);
   const [rotationDeg, setRotationDeg] = useState<number>(0);
   const [offsetX, setOffsetX] = useState<number>(0);
   const [offsetY, setOffsetY] = useState<number>(0);
 
-  // PBR Cloth Controls (Synced with Yarn Library settings)
-  const [bumpScale, setBumpScale] = useState<number>(0.85);
-  const [clothRoughness, setClothRoughness] = useState<number>(yarnSettings.roughness);
-  const [fabricSheen, setFabricSheen] = useState<number>(yarnSettings.sheen);
-  const [sheenRoughness] = useState<number>(0.35);
-
-  useEffect(() => {
-    setClothRoughness(yarnSettings.roughness);
-    setFabricSheen(yarnSettings.sheen);
-  }, [yarnSettings.roughness, yarnSettings.sheen]);
+  // Subtle Realistic Cloth PBR Controls
+  const [bumpScale, setBumpScale] = useState<number>(0.25);
+  const [clothRoughness, setClothRoughness] = useState<number>(0.85);
+  const [fabricSheen, setFabricSheen] = useState<number>(0.30);
+  const [sheenRoughness] = useState<number>(0.45);
 
   // Scene Controls
   const [lightingPreset, setLightingPreset] = useState<'studio' | 'daylight' | 'warm'>('studio');
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [isExportingShot, setIsExportingShot] = useState<boolean>(false);
 
-  const proceduralParts: MeshPartInfo[] = useMemo(
-    () => [
-      { uuid: 'proc-torso', name: 'Torso / Body', isHardware: false },
-      { uuid: 'proc-collar', name: 'Collar / Lapels', isHardware: false },
-      { uuid: 'proc-sleeve-left', name: 'Left Sleeve', isHardware: false },
-      { uuid: 'proc-sleeve-right', name: 'Right Sleeve', isHardware: false },
-      { uuid: 'proc-placket', name: 'Front Placket', isHardware: false },
-      { uuid: 'proc-buttons', name: 'Buttons / Hardware', isHardware: true },
-    ],
-    []
-  );
+  // Auto-compute real-world fine cloth scale from EPI/PPI & draft repeat
+  useEffect(() => {
+    if (!autoRealWorldScale) return;
+    // 42" garment width factor (~20 effective UV span) * EPI / draftEnds -> ~80x-140x for 68-120 EPI at 16 ends
+    const calcX = Math.round(
+      Math.max(10, Math.min(250, (20 * yarnSettings.warpEPI) / Math.max(4, warpEnds)))
+    );
+    const calcY = Math.round(
+      Math.max(10, Math.min(250, (20 * yarnSettings.weftPPI) / Math.max(4, weftPicks)))
+    );
+    setRepeatX(calcX);
+    setRepeatY(lockAspect ? calcX : calcY);
+  }, [autoRealWorldScale, yarnSettings.warpEPI, yarnSettings.weftPPI, warpEnds, weftPicks, lockAspect]);
 
-  const activePartsList = loadedGLB ? meshParts : proceduralParts;
+  // Sync yarn roughness/sheen gently within realistic cloth bounds
+  useEffect(() => {
+    setClothRoughness(Math.max(0.7, Math.min(0.95, yarnSettings.roughness)));
+    setFabricSheen(Math.max(0.15, Math.min(0.5, yarnSettings.sheen)));
+  }, [yarnSettings.roughness, yarnSettings.sheen]);
 
   const cleanupCurrentBlobUrl = useCallback(() => {
     if (activeBlobUrlRef.current) {
@@ -281,13 +210,29 @@ export const ShirtDraping3DView: React.FC = () => {
     return () => cleanupCurrentBlobUrl();
   }, [cleanupCurrentBlobUrl]);
 
+  // Fetch Cloud Models on mount and auto-select first available model
+  const fetchCloudModels = useCallback(
+    async (preferSelectFirst = false) => {
+      setIsFetchingCloudList(true);
+      const { data } = await listCloudGarmentModels();
+      setCloudModels(data);
+      setIsFetchingCloudList(false);
+
+      if (data.length > 0 && (preferSelectFirst || !data.some((m) => m.id === selectedGarmentId))) {
+        const preferred =
+          data.find((m) => m.name.toLowerCase().includes('blazer')) || data[0];
+        setSelectedGarment(preferred.id, null, preferred.name);
+      }
+    },
+    [selectedGarmentId, setSelectedGarment]
+  );
+
   useEffect(() => {
-    listCloudGarmentModels().then(({ data }) => {
-      if (data.length > 0) setCloudModels(data);
-    });
+    fetchCloudModels(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadGLBFromUrl = useCallback(async (url: string, label: string, silentIfMissing = false) => {
+  const loadGLBFromUrl = useCallback(async (url: string, label: string) => {
     setIsLoadingModel(true);
     setModelStatusMsg(null);
 
@@ -330,46 +275,29 @@ export const ShirtDraping3DView: React.FC = () => {
       setMeshParts(parts);
       setSelectedParts(initialSelection);
       setModelStatusMsg(`Loaded ${label}`);
-    } catch {
+    } catch (err: unknown) {
       setLoadedGLB(null);
-      if (!silentIfMissing) {
-        setModelStatusMsg(`Using procedural ${label} (place ${url} in /public/models/ for custom mesh).`);
-      }
+      setModelStatusMsg(err instanceof Error ? err.message : `Failed to load ${label}`);
     } finally {
       setIsLoadingModel(false);
     }
   }, []);
 
-  // Automatically attempt loading built-in GLB when selectedGarmentId changes
+  // Load selected Cloud Model or Custom GLB
   useEffect(() => {
     if (selectedGarmentId === 'custom' && customGarmentUrl) {
-      loadGLBFromUrl(customGarmentUrl, customGarmentName || 'Custom GLB', false);
-      return;
-    }
-
-    const builtIn = BUILTIN_GARMENT_MODELS.find((m) => m.id === selectedGarmentId);
-    if (builtIn) {
-      fetch(builtIn.glbUrl, { method: 'HEAD' })
-        .then((res) => {
-          if (res.ok) {
-            loadGLBFromUrl(builtIn.glbUrl, builtIn.name, true);
-          } else {
-            setLoadedGLB(null);
-            setSelectedParts({});
-          }
-        })
-        .catch(() => {
-          setLoadedGLB(null);
-          setSelectedParts({});
-        });
+      loadGLBFromUrl(customGarmentUrl, customGarmentName || 'Custom GLB');
       return;
     }
 
     const cloudModel = cloudModels.find((m) => m.id === selectedGarmentId);
     if (cloudModel) {
-      loadGLBFromUrl(cloudModel.glb_url, cloudModel.name, false);
+      loadGLBFromUrl(cloudModel.glb_url, cloudModel.name);
+    } else if (!isFetchingCloudList && cloudModels.length === 0 && !customGarmentUrl) {
+      setLoadedGLB(null);
+      setMeshParts([]);
     }
-  }, [selectedGarmentId, customGarmentUrl, customGarmentName, cloudModels, loadGLBFromUrl]);
+  }, [selectedGarmentId, customGarmentUrl, customGarmentName, cloudModels, isFetchingCloudList, loadGLBFromUrl]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -380,18 +308,40 @@ export const ShirtDraping3DView: React.FC = () => {
     activeBlobUrlRef.current = localUrl;
     setSelectedGarment('custom', localUrl, file.name);
 
-    // Also auto-save to Supabase Storage garment-models bucket
+    // Auto-save to Cloud Storage
     setIsUploadingCloud(true);
-    const { model, error } = await uploadGarmentModelToCloud(file, 'Custom');
+    const { model, error } = await uploadGarmentModelToCloud(file, 'Garment');
     if (model && !error) {
-      setCloudModels((prev) => [model, ...prev]);
+      setCloudModels((prev) => {
+        const exists = prev.some((p) => p.glb_url === model.glb_url);
+        return exists ? prev : [model, ...prev];
+      });
+      setSelectedGarment(model.id, null, model.name);
       setModelStatusMsg(`Uploaded "${file.name}" to Cloud Storage.`);
     }
     setIsUploadingCloud(false);
     e.target.value = '';
   };
 
-  // Live 2048x2048 Ultra-Sharp Canvas Texture + Normal Map
+  const handleDeleteCloudModel = async () => {
+    const current = cloudModels.find((m) => m.id === selectedGarmentId);
+    if (!current) return;
+
+    const { error } = await deleteCloudGarmentModel(current.id);
+    if (!error) {
+      const remaining = cloudModels.filter((m) => m.id !== current.id);
+      setCloudModels(remaining);
+      if (remaining.length > 0) {
+        setSelectedGarment(remaining[0].id, null, remaining[0].name);
+      } else {
+        setSelectedGarment('', null, null);
+        setLoadedGLB(null);
+      }
+      setModelStatusMsg(`Deleted "${current.name}".`);
+    }
+  };
+
+  // Live 2048x2048 Mipmapped CanvasTexture + Normal Map
   const { fabricTexture, normalTexture } = useMemo(() => {
     if (typeof window === 'undefined' || !draft.length) {
       return { fabricTexture: null, normalTexture: null };
@@ -402,7 +352,6 @@ export const ShirtDraping3DView: React.FC = () => {
     const ppi = Math.max(10, yarnSettings.weftPPI);
     const densityRatio = Math.max(0.55, Math.min(1.8, ppi / epi));
 
-    // High-res base tile (~512px) tiled into 2048x2048
     const cellW = Math.max(12, Math.round(512 / baseCols));
     const cellH = Math.max(12, Math.round(cellW * densityRatio));
 
@@ -421,13 +370,19 @@ export const ShirtDraping3DView: React.FC = () => {
       }
     }
 
+    // 4 repeats across the 2048px tile -> divide repeatX/Y by 4
+    const tileRepeats = Math.max(1, Math.round(2048 / Math.max(1, baseDiffuse.width)));
+
     const fTex = new THREE.CanvasTexture(simCanvas);
     fTex.wrapS = THREE.RepeatWrapping;
     fTex.wrapT = THREE.RepeatWrapping;
+    fTex.generateMipmaps = true;
+    fTex.minFilter = THREE.LinearMipmapLinearFilter;
+    fTex.magFilter = THREE.LinearFilter;
     fTex.anisotropy = 16;
     fTex.colorSpace = THREE.SRGBColorSpace;
     fTex.center.set(0.5, 0.5);
-    fTex.repeat.set(Math.max(1, repeatX / 4), Math.max(1, repeatY / 4));
+    fTex.repeat.set(Math.max(1, repeatX / tileRepeats), Math.max(1, repeatY / tileRepeats));
     fTex.offset.set(offsetX, offsetY);
     fTex.rotation = (rotationDeg * Math.PI) / 180;
     fTex.needsUpdate = true;
@@ -450,9 +405,12 @@ export const ShirtDraping3DView: React.FC = () => {
     const nTex = new THREE.CanvasTexture(nCanvas);
     nTex.wrapS = THREE.RepeatWrapping;
     nTex.wrapT = THREE.RepeatWrapping;
+    nTex.generateMipmaps = true;
+    nTex.minFilter = THREE.LinearMipmapLinearFilter;
+    nTex.magFilter = THREE.LinearFilter;
     nTex.anisotropy = 16;
     nTex.center.set(0.5, 0.5);
-    nTex.repeat.set(Math.max(1, repeatX / 4), Math.max(1, repeatY / 4));
+    nTex.repeat.set(Math.max(1, repeatX / tileRepeats), Math.max(1, repeatY / tileRepeats));
     nTex.offset.set(offsetX, offsetY);
     nTex.rotation = (rotationDeg * Math.PI) / 180;
     nTex.needsUpdate = true;
@@ -470,24 +428,19 @@ export const ShirtDraping3DView: React.FC = () => {
       sheen: fabricSheen,
       sheenRoughness,
       sheenColor: new THREE.Color('#ffffff'),
+      envMapIntensity: 0.35,
       side: THREE.DoubleSide,
     });
   }, [fabricTexture, normalTexture, bumpScale, clothRoughness, fabricSheen, sheenRoughness]);
 
-  const buttonMaterial = useMemo(() => {
-    return new THREE.MeshStandardMaterial({
-      color: '#f8fafc',
-      roughness: 0.25,
-      metalness: 0.4,
-    });
-  }, []);
-
   const handleRepeatXChange = (val: number) => {
+    setAutoRealWorldScale(false);
     setRepeatX(val);
     if (lockAspect) setRepeatY(val);
   };
 
   const handleRepeatYChange = (val: number) => {
+    setAutoRealWorldScale(false);
     setRepeatY(val);
     if (lockAspect) setRepeatX(val);
   };
@@ -503,28 +456,27 @@ export const ShirtDraping3DView: React.FC = () => {
     setTimeout(() => setIsExportingShot(false), 800);
   };
 
+  const isSelectedCloudModel = cloudModels.some((m) => m.id === selectedGarmentId);
+
   return (
     <div className="flex flex-col h-full bg-[#07090E] overflow-hidden relative">
-      {/* Top Garment Switcher & Quick Actions Bar */}
+      {/* Top Garment Switcher, View Mode & Quick Actions Bar */}
       <div className="h-10 px-3 border-b border-cad-border bg-cad-surface flex items-center justify-between gap-2 shrink-0 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
           <select
             value={selectedGarmentId}
             onChange={(e) => setSelectedGarment(e.target.value)}
-            className="bg-cad-panel border border-cad-border rounded px-2.5 py-1 text-xs font-medium text-white outline-none focus:border-cad-accent"
+            className="bg-cad-panel border border-cad-border rounded px-2 py-1 text-xs font-medium text-white outline-none focus:border-cad-accent max-w-[190px] truncate"
+            disabled={cloudModels.length === 0 && !customGarmentUrl}
           >
-            <optgroup label="Built-in Garment Studio">
-              {BUILTIN_GARMENT_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({m.category})
-                </option>
-              ))}
-            </optgroup>
+            {cloudModels.length === 0 && !customGarmentUrl && (
+              <option value="">No Cloud Models Yet</option>
+            )}
             {cloudModels.length > 0 && (
               <optgroup label="Cloud Models">
                 {cloudModels.map((cm) => (
                   <option key={cm.id} value={cm.id}>
-                    {cm.name} (Cloud)
+                    {cm.name}
                   </option>
                 ))}
               </optgroup>
@@ -533,6 +485,16 @@ export const ShirtDraping3DView: React.FC = () => {
               <option value="custom">{customGarmentName || 'Custom Uploaded GLB'}</option>
             )}
           </select>
+
+          {isSelectedCloudModel && (
+            <button
+              onClick={handleDeleteCloudModel}
+              className="p-1.5 rounded bg-cad-panel hover:bg-red-500/20 border border-cad-border text-slate-400 hover:text-red-400 transition-colors"
+              title="Delete selected Cloud Model"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <input
             type="file"
@@ -544,7 +506,7 @@ export const ShirtDraping3DView: React.FC = () => {
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={isUploadingCloud}
-            className="px-2.5 py-1 rounded bg-cad-panel hover:bg-cad-hover border border-cad-border text-cyan-400 flex items-center gap-1.5"
+            className="px-2 py-1 rounded bg-cad-panel hover:bg-cad-hover border border-cad-border text-cyan-400 flex items-center gap-1 shrink-0"
             title="Upload .glb / .gltf (auto-saved to Cloud Storage)"
           >
             {isUploadingCloud ? (
@@ -556,7 +518,31 @@ export const ShirtDraping3DView: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        {/* Full Garment vs Micro Zoom Toggle */}
+        <div className="flex items-center bg-cad-panel p-0.5 rounded border border-cad-border shrink-0">
+          <button
+            onClick={() => setGarmentViewMode('full')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 transition-colors ${
+              garmentViewMode === 'full'
+                ? 'bg-cad-accent text-black font-semibold'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Maximize2 className="w-3 h-3" /> Full Garment
+          </button>
+          <button
+            onClick={() => setGarmentViewMode('micro')}
+            className={`px-2 py-0.5 rounded text-[11px] font-medium flex items-center gap-1 transition-colors ${
+              garmentViewMode === 'micro'
+                ? 'bg-amber-500 text-black font-semibold'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <ZoomIn className="w-3 h-3" /> Micro Zoom
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
           <button
             onClick={() => setControlsOpen(!controlsOpen)}
             className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1 ${
@@ -565,10 +551,13 @@ export const ShirtDraping3DView: React.FC = () => {
                 : 'bg-cad-panel border-cad-border text-slate-400'
             }`}
           >
-            <Sliders className="w-3 h-3" /> Controls
+            <Sliders className="w-3 h-3" />
           </button>
           <button
-            onClick={() => controlsRef.current?.reset()}
+            onClick={() => {
+              setGarmentViewMode('full');
+              controlsRef.current?.reset();
+            }}
             className="p-1.5 rounded bg-cad-panel hover:bg-cad-hover border border-cad-border text-slate-300"
             title="Reset Camera"
           >
@@ -576,10 +565,10 @@ export const ShirtDraping3DView: React.FC = () => {
           </button>
           <button
             onClick={handleTakeScreenshot}
-            className="px-2.5 py-1 rounded bg-cad-accent hover:bg-cad-accentHover text-black font-semibold flex items-center gap-1"
+            className="px-2 py-1 rounded bg-cad-accent hover:bg-cad-accentHover text-black font-semibold flex items-center gap-1"
+            title="Capture 3D Snapshot"
           >
             {isExportingShot ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
-            <span>Snapshot</span>
           </button>
         </div>
       </div>
@@ -587,7 +576,7 @@ export const ShirtDraping3DView: React.FC = () => {
       {/* Main 3D Stage + Collapsible Overlay Inspector */}
       <div className="flex-1 flex overflow-hidden relative">
         {controlsOpen && (
-          <div className="w-64 border-r border-cad-border bg-cad-surface/95 p-3 flex flex-col gap-3 overflow-y-auto text-[11px] z-10">
+          <div className="w-60 border-r border-cad-border bg-cad-surface/95 p-3 flex flex-col gap-2.5 overflow-y-auto text-[11px] z-10 shrink-0">
             {modelStatusMsg && (
               <div className="p-2 rounded bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-[10px] flex items-center gap-1.5">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -596,57 +585,59 @@ export const ShirtDraping3DView: React.FC = () => {
             )}
 
             {/* Mesh Parts Targeting */}
-            <div className="space-y-1.5 p-2.5 bg-cad-panel rounded border border-cad-border">
-              <div className="flex items-center justify-between font-semibold text-slate-200">
-                <span className="flex items-center gap-1">
-                  <Scissors className="w-3 h-3 text-amber-400" /> Mesh Parts
-                </span>
-                <button
-                  onClick={() => {
-                    const next: Record<string, boolean> = {};
-                    activePartsList.forEach((p) => (next[p.uuid] = !p.isHardware));
-                    setSelectedParts(next);
-                  }}
-                  className="text-[10px] text-cyan-400 hover:underline"
-                >
-                  Cloth Only
-                </button>
-              </div>
-              <div className="max-h-28 overflow-y-auto space-y-1">
-                {activePartsList.map((part) => {
-                  const checked = selectedParts[part.uuid] ?? !part.isHardware;
-                  return (
-                    <div
-                      key={part.uuid}
-                      onClick={() => setSelectedParts((p) => ({ ...p, [part.uuid]: !checked }))}
-                      className="flex items-center justify-between p-1 rounded hover:bg-cad-surface cursor-pointer"
-                    >
-                      <span className="flex items-center gap-1.5 truncate text-slate-300">
-                        {checked ? (
-                          <CheckSquare className="w-3 h-3 text-cad-accent shrink-0" />
-                        ) : (
-                          <Square className="w-3 h-3 text-slate-500 shrink-0" />
-                        )}
-                        <span className="truncate">{part.name}</span>
-                      </span>
-                      <span
-                        className={`text-[9px] font-mono px-1 rounded ${
-                          part.isHardware ? 'text-amber-400' : 'text-emerald-400'
-                        }`}
+            {meshParts.length > 0 && (
+              <div className="space-y-1.5 p-2 bg-cad-panel rounded border border-cad-border">
+                <div className="flex items-center justify-between font-semibold text-slate-200">
+                  <span className="flex items-center gap-1">
+                    <Scissors className="w-3 h-3 text-amber-400" /> Mesh Parts
+                  </span>
+                  <button
+                    onClick={() => {
+                      const next: Record<string, boolean> = {};
+                      meshParts.forEach((p) => (next[p.uuid] = !p.isHardware));
+                      setSelectedParts(next);
+                    }}
+                    className="text-[10px] text-cyan-400 hover:underline"
+                  >
+                    Cloth Only
+                  </button>
+                </div>
+                <div className="max-h-28 overflow-y-auto space-y-1">
+                  {meshParts.map((part) => {
+                    const checked = selectedParts[part.uuid] ?? !part.isHardware;
+                    return (
+                      <div
+                        key={part.uuid}
+                        onClick={() => setSelectedParts((p) => ({ ...p, [part.uuid]: !checked }))}
+                        className="flex items-center justify-between p-1 rounded hover:bg-cad-surface cursor-pointer"
                       >
-                        {part.isHardware ? 'HW' : 'Cloth'}
-                      </span>
-                    </div>
-                  );
-                })}
+                        <span className="flex items-center gap-1.5 truncate text-slate-300">
+                          {checked ? (
+                            <CheckSquare className="w-3 h-3 text-cad-accent shrink-0" />
+                          ) : (
+                            <Square className="w-3 h-3 text-slate-500 shrink-0" />
+                          )}
+                          <span className="truncate">{part.name}</span>
+                        </span>
+                        <span
+                          className={`text-[9px] font-mono px-1 rounded ${
+                            part.isHardware ? 'text-amber-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {part.isHardware ? 'HW' : 'Cloth'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* UV Mapping */}
-            <div className="space-y-2 p-2.5 bg-cad-panel rounded border border-cad-border">
+            {/* UV Mapping (10x - 250x + Auto Real-World Scale) */}
+            <div className="space-y-2 p-2 bg-cad-panel rounded border border-cad-border">
               <div className="flex items-center justify-between font-semibold text-slate-200">
                 <span className="flex items-center gap-1">
-                  <Layers className="w-3 h-3 text-cyan-400" /> UV Mapping
+                  <Layers className="w-3 h-3 text-cyan-400" /> UV Cloth Scale
                 </span>
                 <button
                   onClick={() => setLockAspect(!lockAspect)}
@@ -657,6 +648,16 @@ export const ShirtDraping3DView: React.FC = () => {
                 </button>
               </div>
 
+              <label className="flex items-center justify-between text-[10px] text-slate-300 cursor-pointer bg-cad-surface px-2 py-1 rounded border border-cad-border">
+                <span>Auto Real-World Scale</span>
+                <input
+                  type="checkbox"
+                  checked={autoRealWorldScale}
+                  onChange={(e) => setAutoRealWorldScale(e.target.checked)}
+                  className="accent-cyan-400"
+                />
+              </label>
+
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <div className="flex justify-between text-[10px] text-slate-400">
@@ -665,8 +666,8 @@ export const ShirtDraping3DView: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    min={2}
-                    max={40}
+                    min={10}
+                    max={250}
                     value={repeatX}
                     onChange={(e) => handleRepeatXChange(parseInt(e.target.value, 10))}
                     className="w-full accent-cyan-400"
@@ -679,8 +680,8 @@ export const ShirtDraping3DView: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    min={2}
-                    max={40}
+                    min={10}
+                    max={250}
                     value={repeatY}
                     onChange={(e) => handleRepeatYChange(parseInt(e.target.value, 10))}
                     className="w-full accent-cyan-400"
@@ -738,8 +739,8 @@ export const ShirtDraping3DView: React.FC = () => {
               </div>
             </div>
 
-            {/* PBR Cloth Finish */}
-            <div className="space-y-2 p-2.5 bg-cad-panel rounded border border-cad-border">
+            {/* Subtle Realistic Cloth Finish */}
+            <div className="space-y-2 p-2 bg-cad-panel rounded border border-cad-border">
               <div className="font-semibold text-slate-200">PBR Cloth Finish</div>
               <div>
                 <div className="flex justify-between text-[10px] text-slate-400">
@@ -749,7 +750,7 @@ export const ShirtDraping3DView: React.FC = () => {
                 <input
                   type="range"
                   min={0}
-                  max={2}
+                  max={1.5}
                   step={0.05}
                   value={bumpScale}
                   onChange={(e) => setBumpScale(parseFloat(e.target.value))}
@@ -763,7 +764,7 @@ export const ShirtDraping3DView: React.FC = () => {
                 </div>
                 <input
                   type="range"
-                  min={0.1}
+                  min={0.2}
                   max={1}
                   step={0.05}
                   value={clothRoughness}
@@ -789,10 +790,10 @@ export const ShirtDraping3DView: React.FC = () => {
             </div>
 
             {/* Lighting & Spin */}
-            <div className="space-y-2 p-2.5 bg-cad-panel rounded border border-cad-border">
+            <div className="space-y-2 p-2 bg-cad-panel rounded border border-cad-border">
               <div className="flex items-center justify-between font-semibold text-slate-200">
                 <span className="flex items-center gap-1">
-                  <Sun className="w-3 h-3 text-amber-400" /> Lighting
+                  <Sun className="w-3 h-3 text-amber-400" /> Studio Lighting
                 </span>
                 <label className="flex items-center gap-1 text-[10px] text-slate-400 cursor-pointer">
                   <RotateCw className="w-3 h-3" />
@@ -824,61 +825,102 @@ export const ShirtDraping3DView: React.FC = () => {
           </div>
         )}
 
-        {/* 3D Canvas */}
+        {/* 3D Canvas or Cloud Empty State */}
         <div id="shirt-canvas-container" className="flex-1 h-full relative">
-          {isLoadingModel && (
+          {(isLoadingModel || isFetchingCloudList) && (
             <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center z-20 gap-2 text-xs font-mono text-cyan-400">
               <RefreshCw className="w-5 h-5 animate-spin" />
-              <span>Loading & Auto-Centering 3D Garment...</span>
+              <span>
+                {isFetchingCloudList ? 'Syncing Cloud Models...' : 'Loading & Auto-Centering 3D Garment...'}
+              </span>
             </div>
           )}
 
-          <Canvas shadows gl={{ preserveDrawingBuffer: true, antialias: true }} camera={{ position: [0, 0.9, 3.8], fov: 40 }}>
-            <color attach="background" args={['#07090E']} />
+          {!isLoadingModel && !isFetchingCloudList && !loadedGLB ? (
+            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center gap-3 bg-[#07090E]">
+              <div className="w-14 h-14 rounded-2xl bg-cad-panel border border-cad-border flex items-center justify-center">
+                <Shirt className="w-7 h-7 text-cyan-400" />
+              </div>
+              <div className="max-w-xs space-y-1">
+                <h3 className="text-sm font-semibold text-white">No Cloud 3D Garments Found</h3>
+                <p className="text-xs text-slate-400">
+                  Upload a tailored `.glb` or `.gltf` garment model to drape your live weave fabric in 3D.
+                </p>
+              </div>
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="px-4 py-2 rounded-lg bg-cad-accent hover:bg-cad-accentHover text-black text-xs font-semibold flex items-center gap-2 shadow-lg"
+              >
+                <Upload className="w-4 h-4" /> Upload .GLB Model
+              </button>
+            </div>
+          ) : (
+            <Canvas
+              shadows
+              gl={{ preserveDrawingBuffer: true, antialias: true }}
+              camera={{ position: [0, 0.35, 3.6], fov: 38 }}
+              className="w-full h-full"
+            >
+              <color attach="background" args={['#090B10']} />
 
-            {lightingPreset === 'studio' && (
-              <>
-                <ambientLight intensity={0.9} />
-                <directionalLight position={[6, 9, 6]} intensity={1.6} castShadow />
-                <directionalLight position={[-6, 4, -4]} intensity={0.6} />
-              </>
-            )}
-            {lightingPreset === 'daylight' && (
-              <>
-                <ambientLight intensity={1.1} />
-                <directionalLight position={[8, 12, 7]} intensity={2.2} color="#fffcf5" castShadow />
-                <directionalLight position={[-7, 5, -5]} intensity={0.9} color="#e0f2fe" />
-              </>
-            )}
-            {lightingPreset === 'warm' && (
-              <>
-                <ambientLight intensity={0.75} color="#fef3c7" />
-                <directionalLight position={[7, 9, 5]} intensity={2.0} color="#fbbf24" castShadow />
-                <directionalLight position={[-7, 3, -5]} intensity={0.7} color="#b45309" />
-              </>
-            )}
+              <Suspense fallback={null}>
+                <Environment preset="studio" />
+              </Suspense>
 
-            {loadedGLB ? (
-              <LoadedGLBModel
-                rootGroup={loadedGLB}
-                clothMaterial={pbrClothMaterial}
-                originalMaterials={originalMaterials}
-                selectedParts={selectedParts}
-                autoRotate={autoRotate}
+              {/* 3-Point Fashion Studio Lighting Rig */}
+              {lightingPreset === 'studio' && (
+                <>
+                  <ambientLight intensity={0.45} />
+                  {/* Soft Key Light */}
+                  <directionalLight position={[4, 7, 5]} intensity={1.35} castShadow shadow-mapSize={[1024, 1024]} />
+                  {/* Fill Light */}
+                  <directionalLight position={[-5, 3, 4]} intensity={0.65} color="#e2e8f0" />
+                  {/* Shoulder / Lapel Rim Light */}
+                  <directionalLight position={[0, 4, -5]} intensity={0.9} color="#f8fafc" />
+                </>
+              )}
+              {lightingPreset === 'daylight' && (
+                <>
+                  <ambientLight intensity={0.55} />
+                  <directionalLight position={[6, 10, 6]} intensity={1.65} color="#fffcf5" castShadow />
+                  <directionalLight position={[-6, 4, 3]} intensity={0.7} color="#e0f2fe" />
+                  <directionalLight position={[0, 5, -5]} intensity={0.85} color="#ffffff" />
+                </>
+              )}
+              {lightingPreset === 'warm' && (
+                <>
+                  <ambientLight intensity={0.45} color="#fef3c7" />
+                  <directionalLight position={[5, 8, 5]} intensity={1.5} color="#fde68a" castShadow />
+                  <directionalLight position={[-5, 3, 3]} intensity={0.6} color="#fcd34d" />
+                  <directionalLight position={[0, 4, -5]} intensity={0.8} color="#fbbf24" />
+                </>
+              )}
+
+              {loadedGLB && (
+                <LoadedGLBModel
+                  rootGroup={loadedGLB}
+                  clothMaterial={pbrClothMaterial}
+                  originalMaterials={originalMaterials}
+                  selectedParts={selectedParts}
+                  autoRotate={autoRotate}
+                />
+              )}
+
+              <CameraRig viewMode={garmentViewMode} controlsRef={controlsRef} />
+
+              <ContactShadows position={[0, -1.2, 0]} opacity={0.6} scale={8} blur={2.4} far={4} />
+              <OrbitControls
+                ref={controlsRef}
+                makeDefault
+                minDistance={garmentViewMode === 'micro' ? 0.15 : 1.4}
+                maxDistance={8}
+                enableDamping
+                dampingFactor={0.06}
+                zoomSpeed={garmentViewMode === 'micro' ? 0.65 : 1.0}
+                panSpeed={garmentViewMode === 'micro' ? 0.65 : 1.0}
               />
-            ) : (
-              <ProceduralGarment
-                garmentId={selectedGarmentId}
-                clothMaterial={pbrClothMaterial}
-                buttonMaterial={buttonMaterial}
-                selectedParts={selectedParts}
-                autoRotate={autoRotate}
-              />
-            )}
-
-            <ContactShadows position={[0, -1.35, 0]} opacity={0.65} scale={8} blur={2.2} far={4} />
-            <OrbitControls ref={controlsRef} makeDefault minDistance={1.8} maxDistance={10} enableDamping />
-          </Canvas>
+            </Canvas>
+          )}
         </div>
       </div>
     </div>

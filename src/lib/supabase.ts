@@ -165,9 +165,28 @@ export async function listCloudGarmentModels(): Promise<{ data: CloudGarmentMode
       .order('created_at', { ascending: false });
 
     if (error) return { data: [], error: error.message };
-    return { data: (data as CloudGarmentModel[]) || [], error: null };
+    // Deduplicate by glb_url / normalized name
+    const seen = new Set<string>();
+    const unique: CloudGarmentModel[] = [];
+    for (const item of (data as CloudGarmentModel[]) || []) {
+      const key = (item.glb_url || item.name).toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(item);
+      }
+    }
+    return { data: unique, error: null };
   } catch (err: unknown) {
     return { data: [], error: err instanceof Error ? err.message : 'Failed to list garment models' };
+  }
+}
+
+export async function deleteCloudGarmentModel(id: string): Promise<{ error: string | null }> {
+  try {
+    const { error } = await supabase.from('garment_models').delete().eq('id', id);
+    return { error: error ? error.message : null };
+  } catch (err: unknown) {
+    return { error: err instanceof Error ? err.message : 'Failed to delete garment model' };
   }
 }
 
