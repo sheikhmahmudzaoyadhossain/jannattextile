@@ -92,7 +92,7 @@ export const CloudProjectsView: React.FC = () => {
       setError(err);
     } else if (project) {
       store.setCloudProjectId(project.id);
-      setStatusMsg(`Saved "${project.name}" to Supabase Cloud.`);
+      setStatusMsg(`Saved "${project.name}" to Cloud Workspace.`);
       await fetchProjects();
     }
     setSaving(false);
@@ -121,10 +121,10 @@ export const CloudProjectsView: React.FC = () => {
         <div>
           <h2 className="text-sm font-semibold text-white flex items-center gap-2">
             <Cloud className="w-4 h-4 text-cad-accent" />
-            Supabase Cloud Projects
+            Cloud Projects
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Sync weave drafts, loom specs, and fabric thumbnails directly to Supabase PostgreSQL & Storage.
+            Sync weave drafts, loom specs, and fabric thumbnails directly to your Cloud Workspace.
           </p>
         </div>
 
@@ -170,10 +170,10 @@ export const CloudProjectsView: React.FC = () => {
         <div className="p-3 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
-            <div className="font-semibold">Supabase Sync Notice</div>
+            <div className="font-semibold">Cloud Sync Notice</div>
             <div className="text-[11px] text-amber-200/80 mt-0.5">{error}</div>
             <div className="text-[10px] text-slate-400 mt-1 font-mono">
-              Run supabase/schema.sql in your Supabase SQL Editor to initialize the projects & garment_models tables and storage buckets.
+              Run the database schema migration to initialize the projects &amp; garment_models tables and storage buckets.
             </div>
           </div>
         </div>

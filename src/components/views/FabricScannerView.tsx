@@ -651,7 +651,7 @@ export const FabricScannerView: React.FC = () => {
             className="w-full py-2 px-3 rounded bg-cad-panel hover:bg-cad-hover border border-cad-border text-slate-200 text-[11px] font-medium flex items-center justify-center gap-1.5"
           >
             {cloudSavedUrl ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <CloudUpload className="w-3.5 h-3.5 text-cyan-400" />}
-            {cloudSavedUrl ? 'Saved to Supabase' : isUploadingCloud ? 'Uploading...' : 'Save Scan to Cloud'}
+            {cloudSavedUrl ? 'Saved to Cloud' : isUploadingCloud ? 'Uploading...' : 'Save Scan to Cloud'}
           </button>
 
           <button

@@ -176,10 +176,10 @@ export const HeaderToolbar: React.FC = () => {
               ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
               : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
           }`}
-          title="Supabase Cloud & GitHub Repository Synced"
+          title="Cloud Workspace Synced"
         >
           <CheckCircle2 className="w-3 h-3" />
-          <span>Supabase & GitHub Synced</span>
+          <span>{dbOnline ? 'Cloud Synced' : 'Synced'}</span>
         </span>
 
         <input

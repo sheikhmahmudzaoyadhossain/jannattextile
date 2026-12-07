@@ -380,7 +380,7 @@ export const ShirtDraping3DView: React.FC = () => {
     const { model, error } = await uploadGarmentModelToCloud(file, 'Custom');
     if (model && !error) {
       setCloudModels((prev) => [model, ...prev]);
-      setModelStatusMsg(`Uploaded "${file.name}" to Supabase Storage.`);
+      setModelStatusMsg(`Uploaded "${file.name}" to Cloud Storage.`);
     }
     setIsUploadingCloud(false);
     e.target.value = '';
@@ -490,7 +490,7 @@ export const ShirtDraping3DView: React.FC = () => {
               ))}
             </optgroup>
             {cloudModels.length > 0 && (
-              <optgroup label="Supabase Cloud Models">
+              <optgroup label="Cloud Models">
                 {cloudModels.map((cm) => (
                   <option key={cm.id} value={cm.id}>
                     {cm.name} (Cloud)
@@ -514,7 +514,7 @@ export const ShirtDraping3DView: React.FC = () => {
             onClick={() => fileInputRef.current?.click()}
             disabled={isUploadingCloud}
             className="px-2.5 py-1 rounded bg-cad-panel hover:bg-cad-hover border border-cad-border text-cyan-400 flex items-center gap-1.5"
-            title="Upload .glb / .gltf (auto-saved to Supabase Storage)"
+            title="Upload .glb / .gltf (auto-saved to Cloud Storage)"
           >
             {isUploadingCloud ? (
               <CloudUpload className="w-3.5 h-3.5 animate-pulse" />
